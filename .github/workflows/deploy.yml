@@ -272,9 +272,9 @@ jobs:
           # YAML requires JSON to be quoted as a string
           cat > env-vars.yaml <<'EOF'
           ENDPOINTS: '${{ env.ENDPOINTS }}'
-          ENDPOINT_API_KEY_1: '${{ env.ENDPOINT_API_KEY_1 }}'
-          ENDPOINT_API_KEY_2: '${{ env.ENDPOINT_API_KEY_2 }}'
-          EMAIL_ADDRESS: '${{ env.EMAIL_ADDRESS }}'
+          ENDPOINT_API_KEY_1: '${{ secrets.ENDPOINT_API_KEY_1 }}'
+          ENDPOINT_API_KEY_2: '${{ secrets.ENDPOINT_API_KEY_2 }}'
+          EMAIL_ADDRESS: '${{ vars.EMAIL_ADDRESS }}'
           SMTP_PASSWORD: '${{ secrets.SMTP_PASSWORD }}'
           EOF
           gcloud run deploy "${{ env.SERVICE }}" \
