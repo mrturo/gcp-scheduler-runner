@@ -38,12 +38,7 @@ env:
   SERVICE: gcp-scheduler-runner
   # App config - ENDPOINTS structure is public (secrets use ${VAR_NAME} template variables)
   ENDPOINTS: '[ { "url": "https://gcp-todoist-runner-646185261155.us-central1.run.app", "method": "GET", "headers": { "X-API-Key": "${ENDPOINT_API_KEY_1}" }, "timeout": 60 }, { "url": "https://pf-svc-88uq0qjn.uc.gateway.dev/reference/sync", "method": "POST", "headers": { "X-API-Key": "${ENDPOINT_API_KEY_2}" }, "timeout": 60 } ]'
-  # Secrets for outbound endpoint template variables
-  ENDPOINT_API_KEY_1: ${{ secrets.ENDPOINT_API_KEY_1 }}
-  ENDPOINT_API_KEY_2: ${{ secrets.ENDPOINT_API_KEY_2 }}
-  # ENDPOINT_API_KEY_2 must contain the API Gateway consumer key for the reference route.
-  # Email configuration
-  EMAIL_ADDRESS: ${{ vars.EMAIL_ADDRESS }}
+  # Secrets are injected at the deploy job because they belong to the GCP environment.
   # Security scanning
   TRIVY_ENABLED: "true" # set "false" to disable
 
@@ -146,6 +141,10 @@ jobs:
     environment: GCP
     permissions:
       contents: read
+    env:
+      ENDPOINT_API_KEY_1: ${{ secrets.ENDPOINT_API_KEY_1 }}
+      ENDPOINT_API_KEY_2: ${{ secrets.ENDPOINT_API_KEY_2 }}
+      EMAIL_ADDRESS: ${{ vars.EMAIL_ADDRESS }}
     outputs:
       service_url: ${{ steps.deploy.outputs.service_url }}
     steps:
