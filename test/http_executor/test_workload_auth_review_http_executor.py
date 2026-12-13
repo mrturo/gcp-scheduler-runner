@@ -8,7 +8,7 @@ not from urllib.parse.urlsplit.
 """
 
 # pylint: disable=redefined-outer-name,unused-argument,too-many-arguments
-# pylint: disable=too-many-positional-arguments
+# pylint: disable=too-many-positional-arguments,unused-import
 
 from test.helpers_workload_auth import (
     AUDIENCE,
@@ -52,7 +52,7 @@ def effective_target(url):
 
 
 def token_may_be_sent(url) -> bool:
-    """True only for https, an allowed host, no userinfo and port 443 (as the requests parser sees it)."""
+    """True only for https, an allowed host, no userinfo and port 443 (per requests)."""
     target = effective_target(url)
     return (
         target is not None
@@ -309,7 +309,7 @@ def test_m1_malformed_endpoints_do_not_break_the_run_or_the_good_neighbour(netwo
     results, warnings, errors = HTTPExecutor().execute_with_retry(
         [plain_endpoint(url=OTHER_URL)] + raws, parallel=parallel
     )
-    assert warnings == []
+    assert not warnings
     assert [r.endpoint for r in results] == [OTHER_URL]
     assert len(errors) == len(raws)
     assert {error.attempts for error in errors} == {1}
@@ -425,7 +425,7 @@ def test_m3_invalid_max_attempts_is_one_permanent_error_with_no_request(network,
     results, _warnings, errors = HTTPExecutor().execute_with_retry(
         [builder(max_attempts=value)], parallel=False
     )
-    assert results == []
+    assert not results
     assert len(errors) == 1
     assert errors[0].attempts == 1
     assert errors[0].retryable is False
@@ -434,9 +434,7 @@ def test_m3_invalid_max_attempts_is_one_permanent_error_with_no_request(network,
     assert network.clock.sleeps == []
 
 
-@pytest.mark.parametrize(
-    "value", ["google_oidc", ["google_oidc"], 5, True, "", 0, []], ids=lambda v: repr(v)
-)
+@pytest.mark.parametrize("value", ["google_oidc", ["google_oidc"], 5, True, "", 0, []], ids=repr)
 def test_m3_non_dict_auth_is_a_permanent_error_with_no_request(network, value):
     """A non-dict auth block is refused once, with no mint and no call."""
     _results, _warnings, errors = HTTPExecutor().execute_with_retry(

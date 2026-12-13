@@ -7,7 +7,7 @@ behavior: what is sent, what is never sent and what the results and outputs cont
 """
 
 # pylint: disable=redefined-outer-name,unused-argument,too-many-arguments
-# pylint: disable=too-many-positional-arguments
+# pylint: disable=too-many-positional-arguments,unused-import
 
 import copy
 import json
@@ -44,8 +44,8 @@ def run_expecting_rejection(net, raw):
     results, warnings, errors = HTTPExecutor().execute_with_retry(
         [raw], parallel=False, max_attempts=3
     )
-    assert results == []
-    assert warnings == []
+    assert not results
+    assert not warnings
     assert len(errors) == 1
     error = errors[0]
     assert error.status == ExecutionStatus.ERROR
@@ -90,7 +90,7 @@ def test_templated_audience_is_resolved_before_reaching_metadata(network, monkey
     )
     endpoints = load_endpoints_from_env()
     results, _warnings, errors = HTTPExecutor().execute_with_retry(endpoints, parallel=False)
-    assert errors == []
+    assert not errors
     assert len(results) == 1
     assert [mint.audience for mint in network.mints] == ["https://gateway.pf.example/_resolved"]
     assert len(network.calls) == 1
@@ -164,7 +164,7 @@ def test_every_attempt_mints_a_fresh_token(network):
     results, _warnings, errors = HTTPExecutor().execute_with_retry(
         [pf_endpoint()], parallel=False, max_attempts=2
     )
-    assert errors == []
+    assert not errors
     assert len(results) == 1
     assert len(network.calls) == 2
     assert len(network.mints) == 2
@@ -203,7 +203,7 @@ def test_execute_response_and_email_never_contain_the_token(network, client, mon
     """/execute JSON, stdout and the email (with attachments) never carry the token."""
     sent = []
 
-    class RecordingSMTP:  # pylint: disable=missing-function-docstring
+    class RecordingSMTP:  # pylint: disable=missing-function-docstring,missing-class-docstring
         def __init__(self, *_args, **_kwargs):
             pass
 
@@ -388,7 +388,7 @@ def test_mint_failure_does_not_affect_a_plain_endpoint_in_the_same_run(
     network.fail_mints(failure)
     endpoints = [pf_endpoint(), plain_endpoint()]
     results, warnings, errors = HTTPExecutor().execute(endpoints, parallel=parallel)
-    assert warnings == []
+    assert not warnings
     assert [r.endpoint for r in results] == [PLAIN_URL]
     assert [e.endpoint for e in errors] == [PF_URL]
     assert "workload token unavailable" in errors[0].error

@@ -6,7 +6,7 @@ one X-Request-ID per endpoint execution, reused on internal retries and recorded
 """
 
 # pylint: disable=redefined-outer-name,unused-argument,too-many-arguments
-# pylint: disable=too-many-positional-arguments
+# pylint: disable=too-many-positional-arguments,unused-import
 
 import json
 import logging
@@ -52,8 +52,8 @@ def test_401_and_403_are_permanent_for_every_endpoint_kind(network, kind, status
     build, url = ENDPOINT_KINDS[kind]
     network.script(url, status)
     results, warnings, errors = run_with_retry([build()])
-    assert results == []
-    assert warnings == []
+    assert not results
+    assert not warnings
     assert len(network.calls_to(url)) == 1
     assert network.clock.sleeps == []
     assert len(errors) == 1
@@ -69,7 +69,7 @@ def test_401_endpoint_does_not_stop_a_failing_neighbour_from_being_retried(netwo
     results, _warnings, errors = run_with_retry(
         [plain_endpoint(), plain_endpoint(url=OTHER_URL)], parallel=parallel
     )
-    assert results == []
+    assert not results
     assert len(network.calls_to(PLAIN_URL)) == 1
     assert len(network.calls_to(OTHER_URL)) == 3
     by_url = {error.endpoint: error for error in errors}

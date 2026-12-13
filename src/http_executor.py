@@ -14,7 +14,7 @@ import re
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed  # pylint: disable=E0611
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 import urllib3
@@ -78,7 +78,7 @@ def _check_token_target(url) -> None:
     prepared = requests.models.PreparedRequest()
     try:
         prepared.prepare_url(url, None)
-        target = urllib3.util.parse_url(prepared.url)
+        target = urllib3.util.parse_url(prepared.url or "")
     except (requests.exceptions.RequestException, ValueError, UnicodeError) as exc:
         raise WorkloadConfigError(f"Invalid endpoint configuration: {message}") from exc
     if (
@@ -99,7 +99,8 @@ def _validate_endpoint(endpoint_config: EndpointConfig) -> None:
     auth = endpoint_config.auth
     wants_token = auth is not None
     auth_is_dict = isinstance(auth, dict)
-    audience = auth.get("audience") if auth_is_dict else None
+    auth_dict: Dict[str, Any] = auth if isinstance(auth, dict) else {}
+    audience = auth_dict.get("audience")
     headers_ok = isinstance(endpoint_config.headers, dict)
     names = _header_names(endpoint_config.headers) if headers_ok else []
     checks = [
@@ -115,7 +116,7 @@ def _validate_endpoint(endpoint_config: EndpointConfig) -> None:
             "max_attempts must be a positive integer",
         ),
         (
-            wants_token and (not auth_is_dict or auth.get("type") != _AUTH_TYPE_GOOGLE_OIDC),
+            wants_token and (not auth_is_dict or auth_dict.get("type") != _AUTH_TYPE_GOOGLE_OIDC),
             "unsupported auth type",
         ),
         (
@@ -200,7 +201,7 @@ class HTTPExecutor:
         elif payload is not None:
             data = payload
         headers = dict(endpoint_config.headers)
-        extra = {}
+        extra: Dict[str, Any] = {}
         if endpoint_config.auth is not None:
             auth = endpoint_config.auth
             if not isinstance(auth, dict) or not isinstance(auth.get("audience"), str):
@@ -254,7 +255,7 @@ class HTTPExecutor:
             response = self.execute_request(endpoint_config, default_payload)
             # Create result from response
             result = ExecutionResult.from_response(
-                endpoint_name,
+                str(endpoint_config.url),
                 endpoint_config.method,
                 response,
                 request_id=request_id,
@@ -435,7 +436,7 @@ class HTTPExecutor:
         A per-endpoint ``max_attempts`` can only lower the global value.
         """
         configured = raw_config.get("max_attempts") if isinstance(raw_config, dict) else None
-        if _is_valid_attempt_cap(configured):
+        if configured is not None and _is_valid_attempt_cap(configured):
             return min(max_attempts, configured)
         return max_attempts
 
@@ -536,6 +537,6 @@ class HTTPExecutor:
             )
             time.sleep(backoff)
             pending_configs = retriable_configs
-            pending_ids = [error.request_id for error in retriable_errors]
+            pending_ids = [error.request_id or "" for error in retriable_errors]
 
         return all_results, all_warnings, final_errors

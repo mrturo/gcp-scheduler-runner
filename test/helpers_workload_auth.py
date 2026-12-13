@@ -259,7 +259,7 @@ class FakeNetwork:  # pylint: disable=too-many-instance-attributes
         return make_response(outcome["status"], outcome.get("body", ""))
 
 
-def pf_endpoint(url: str = PF_URL, audience: Any = AUDIENCE, **overrides) -> Dict[str, Any]:
+def pf_endpoint(url: Any = PF_URL, audience: Any = AUDIENCE, **overrides) -> Dict[str, Any]:
     """Build a PF endpoint using google_oidc. Pass key=DROP to remove a default key."""
     endpoint: Dict[str, Any] = {
         "url": url,
@@ -275,7 +275,7 @@ def pf_endpoint(url: str = PF_URL, audience: Any = AUDIENCE, **overrides) -> Dic
     return endpoint
 
 
-def plain_endpoint(url: str = PLAIN_URL, **overrides) -> Dict[str, Any]:
+def plain_endpoint(url: Any = PLAIN_URL, **overrides) -> Dict[str, Any]:
     """Build an endpoint without auth that keeps a configured X-API-Key header."""
     endpoint: Dict[str, Any] = {
         "url": url,
