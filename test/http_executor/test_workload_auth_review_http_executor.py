@@ -561,3 +561,24 @@ def test_execute_request_directly_rejects_a_malformed_auth_block(network, auth):
     with pytest.raises(http_executor_module.WorkloadConfigError):
         HTTPExecutor().execute_request(config)
     assert_no_token_minted_or_sent(network)
+
+
+@pytest.mark.parametrize(
+    "audience", ["https://other.example/_workload", AUDIENCE + "/", AUDIENCE.upper()]
+)
+def test_l1_an_audience_other_than_the_configured_one_is_a_permanent_error(network, audience):
+    """A caller-chosen audience never reaches the metadata server and nothing is sent."""
+    status, result = run_single(PF_URL, audience=audience)
+    assert status == ExecutionStatus.ERROR
+    assert result.retryable is False
+    assert network.calls == []
+    assert network.metadata_calls == []
+
+
+def test_l1_audience_is_denied_when_none_is_configured(network, monkeypatch):
+    """With PF_WORKLOAD_AUDIENCE unset the runner fails closed, even for a matching value."""
+    monkeypatch.delenv("PF_WORKLOAD_AUDIENCE")
+    status, result = run_single(PF_URL)
+    assert status == ExecutionStatus.ERROR
+    assert result.retryable is False
+    assert network.calls == [] and network.metadata_calls == []

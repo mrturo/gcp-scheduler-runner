@@ -60,3 +60,15 @@ def test_endpoint_with_auth_block_still_validates(monkeypatch):
     monkeypatch.setenv("ENDPOINTS", _endpoints_json())
     endpoint = load_endpoints_from_env()[0]
     assert EndpointsLoader.validate_endpoint(endpoint) is True
+
+
+def test_deploy_workflow_pins_runtime_service_account_and_todoist_single_attempt():
+    """deploy.yml keeps the explicit runtime service account and one Todoist attempt."""
+    with open(".github/workflows/deploy.yml", encoding="utf-8") as handle:
+        text = handle.read()
+    assert (
+        '--service-account="gcp-scheduler-runner@${{ env.PROJECT_ID }}.iam.gserviceaccount.com"'
+        in text
+    )
+    todoist = text.split('"url": "https://gcp-todoist-runner', 1)[1].split("}, {", 1)[0]
+    assert '"max_attempts": 1' in todoist

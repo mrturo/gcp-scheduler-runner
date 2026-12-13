@@ -60,6 +60,12 @@ def _header_names(headers) -> List[str]:
     return [str(name).lower() for name in (headers or {})]
 
 
+def _audience_is_configured(audience) -> bool:
+    """Return True when audience is exactly the configured PF_WORKLOAD_AUDIENCE."""
+    configured = os.environ.get("PF_WORKLOAD_AUDIENCE", "")
+    return bool(configured) and audience == configured
+
+
 def _is_valid_attempt_cap(value) -> bool:
     """Return True when value is a positive integer usable as a per-endpoint cap."""
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
@@ -122,6 +128,10 @@ def _validate_endpoint(endpoint_config: EndpointConfig) -> None:
         (
             wants_token and not (isinstance(audience, str) and audience),
             "auth audience must be a non-empty string",
+        ),
+        (
+            wants_token and isinstance(audience, str) and not _audience_is_configured(audience),
+            "auth audience is not the configured one",
         ),
         (
             wants_token and any(name in names for name in _CREDENTIAL_HEADERS),
@@ -204,7 +214,7 @@ class HTTPExecutor:
         extra: Dict[str, Any] = {}
         if endpoint_config.auth is not None:
             auth = endpoint_config.auth
-            if not isinstance(auth, dict) or not isinstance(auth.get("audience"), str):
+            if not isinstance(auth, dict) or not _audience_is_configured(auth.get("audience")):
                 raise WorkloadConfigError("Invalid endpoint configuration: unsupported auth type")
             _check_token_target(endpoint_config.url)
             token = _mint_workload_token(endpoint_config.auth["audience"])

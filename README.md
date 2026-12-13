@@ -90,6 +90,7 @@ API key. An endpoint opts in with a typed `auth` block:
 - The token is only minted for endpoints that carry the `auth` block **and** whose URL is
   `https` on a host listed in `WORKLOAD_TOKEN_HOSTS` (comma-separated). Endpoints without
   `auth` never receive a token. A token request is sent without following redirects.
+- `auth.audience` must equal `PF_WORKLOAD_AUDIENCE` exactly; any other audience (for example one sent to `POST /execute`) is a permanent configuration error.
 - `PF_WORKLOAD_AUDIENCE` is the audience the gateway proxy expects (a GitHub `GCP`
   environment variable, not a secret). `WORKLOAD_TOKEN_HOSTS` is the gateway host.
 - These are permanent configuration errors (nothing is sent, nothing is retried): an

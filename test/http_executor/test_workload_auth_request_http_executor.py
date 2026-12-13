@@ -74,8 +74,9 @@ def test_google_oidc_endpoint_sends_bearer_with_minted_token(network):
     assert network.calls[0].url == PF_URL
 
 
-def test_literal_audience_reaches_metadata_call(network):
+def test_literal_audience_reaches_metadata_call(network, monkeypatch):
     """The configured audience is the one requested from the metadata server."""
+    monkeypatch.setenv("PF_WORKLOAD_AUDIENCE", "https://gateway.pf.example/_other")
     run_single(pf_endpoint(audience="https://gateway.pf.example/_other"))
     assert len(network.calls) == 1
     assert [mint.audience for mint in network.mints] == ["https://gateway.pf.example/_other"]
