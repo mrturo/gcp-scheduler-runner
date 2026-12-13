@@ -253,7 +253,7 @@ gcloud scheduler jobs create http gcp-scheduler-runner-daily \
     "send_email": true
   }' \
   --attempt-deadline=300s \
-  --max-retry-attempts=3 \
+  --max-retry-attempts=1 \
   --description="Daily execution with parallel mode and email notifications"
 ```
 

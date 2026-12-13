@@ -37,7 +37,7 @@ env:
   REPO: gcp-scheduler-runner
   SERVICE: gcp-scheduler-runner
   # App config - ENDPOINTS structure is public (secrets use ${VAR_NAME} template variables)
-  ENDPOINTS: '[ { "url": "https://gcp-todoist-runner-646185261155.us-central1.run.app", "method": "GET", "headers": { "X-API-Key": "${ENDPOINT_API_KEY_1}" }, "timeout": 60 }, { "url": "https://pf-svc-88uq0qjn.uc.gateway.dev/reference/sync", "method": "POST", "headers": { "X-API-Key": "${ENDPOINT_API_KEY_2}" }, "timeout": 60 } ]'
+  ENDPOINTS: '[ { "url": "https://gcp-todoist-runner-646185261155.us-central1.run.app", "method": "GET", "headers": { "X-API-Key": "${ENDPOINT_API_KEY_1}" }, "timeout": 60 }, { "url": "https://pf-svc-88uq0qjn.uc.gateway.dev/reference/sync", "method": "POST", "auth": { "type": "google_oidc", "audience": "${PF_WORKLOAD_AUDIENCE}" }, "timeout": 270, "max_attempts": 1 } ]'
   # Secrets are injected at the deploy job because they belong to the GCP environment.
   # Security scanning
   TRIVY_ENABLED: "true" # set "false" to disable
@@ -143,8 +143,9 @@ jobs:
       contents: read
     env:
       ENDPOINT_API_KEY_1: ${{ secrets.ENDPOINT_API_KEY_1 }}
-      ENDPOINT_API_KEY_2: ${{ secrets.ENDPOINT_API_KEY_2 }}
       EMAIL_ADDRESS: ${{ vars.EMAIL_ADDRESS }}
+      PF_WORKLOAD_AUDIENCE: ${{ vars.PF_WORKLOAD_AUDIENCE }}
+      WORKLOAD_TOKEN_HOSTS: ${{ vars.WORKLOAD_TOKEN_HOSTS }}
     outputs:
       service_url: ${{ steps.deploy.outputs.service_url }}
     steps:
@@ -268,15 +269,41 @@ jobs:
           # Deploy service with environment variables
           # ENDPOINTS structure is public, template variables (${VAR_NAME}) reference secrets
           # Note: PORT is automatically set by Cloud Run and must not be specified in --set-env-vars
+          # PF workload authentication settings are required: the ENDPOINTS template
+          # references PF_WORKLOAD_AUDIENCE, and a missing value would make the whole runner
+          # fail to load its endpoints (including the non-PF ones), so fail the deploy here.
+          # The audience cannot contain a comma (WORKLOAD_TOKEN_HOSTS is the only list).
+          for name in PF_WORKLOAD_AUDIENCE WORKLOAD_TOKEN_HOSTS; do
+            value="${!name}"
+            if [ -z "$value" ] || [[ "$value" =~ [^A-Za-z0-9@._:/,-] ]]; then
+              echo "::error::$name must be set (GCP environment variable) to a value made of [A-Za-z0-9@._:/,-]"
+              exit 1
+            fi
+          done
+          if [[ "$PF_WORKLOAD_AUDIENCE" == *,* ]]; then
+            echo "::error::PF_WORKLOAD_AUDIENCE must not contain a comma"
+            exit 1
+          fi
+          # Every endpoint that uses auth must target a host the runner may send a token to.
+          # jq runs into a variable first so invalid JSON fails the step (bash -e).
+          auth_urls=$(printf '%s' "$ENDPOINTS" | jq -r '.[] | select(.auth) | .url')
+          for url in $auth_urls; do
+            host="${url#https://}"; host="${host%%/*}"
+            if [[ "$url" != https://* ]] || [[ ",${WORKLOAD_TOKEN_HOSTS}," != *",${host},"* ]]; then
+              echo "::error::an endpoint with auth targets a host that is not in WORKLOAD_TOKEN_HOSTS"
+              exit 1
+            fi
+          done
           # Create env-vars file to handle JSON special characters properly
           # YAML requires JSON to be quoted as a string
           cat > env-vars.yaml <<'EOF'
           ENDPOINTS: '${{ env.ENDPOINTS }}'
           ENDPOINT_API_KEY_1: '${{ secrets.ENDPOINT_API_KEY_1 }}'
-          ENDPOINT_API_KEY_2: '${{ secrets.ENDPOINT_API_KEY_2 }}'
           EMAIL_ADDRESS: '${{ vars.EMAIL_ADDRESS }}'
           SMTP_PASSWORD: '${{ secrets.SMTP_PASSWORD }}'
           EOF
+          printf "PF_WORKLOAD_AUDIENCE: '%s'\nWORKLOAD_TOKEN_HOSTS: '%s'\n" \
+            "$PF_WORKLOAD_AUDIENCE" "$WORKLOAD_TOKEN_HOSTS" >> env-vars.yaml
           gcloud run deploy "${{ env.SERVICE }}" \
             --image="${IMAGE_URI}" \
             --region="${{ env.REGION }}" \
@@ -405,7 +432,7 @@ jobs:
                 "send_email": true
               }' \
               --attempt-deadline=300s \
-              --max-retry-attempts=3 \
+              --max-retry-attempts=1 \
               --description="Executes configured endpoints daily at 4:30 AM UTC with parallel execution and email notifications"
             STEP="update-scheduler-headers"
             gcloud scheduler jobs update http "$JOB_NAME" \
@@ -432,7 +459,7 @@ jobs:
                 "send_email": true
               }' \
               --attempt-deadline=300s \
-              --max-retry-attempts=3 \
+              --max-retry-attempts=1 \
               --min-backoff=30s \
               --max-backoff=300s \
               --description="Executes configured endpoints daily at 4:30 AM UTC with parallel execution and email notifications"

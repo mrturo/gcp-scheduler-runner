@@ -67,6 +67,45 @@ callers before the request reaches Flask.
 routes retain their legacy optional application authentication for local use;
 they are not the Scheduler entrypoint.
 
+### Outbound workload authentication (PF endpoints)
+
+The runner can call a protected PF endpoint as an approved workload, without a static
+API key. An endpoint opts in with a typed `auth` block:
+
+```json
+{
+  "url": "https://<gateway-host>/reference/sync",
+  "method": "POST",
+  "auth": { "type": "google_oidc", "audience": "${PF_WORKLOAD_AUDIENCE}" },
+  "timeout": 270,
+  "max_attempts": 1
+}
+```
+
+- For every attempt the runner mints a short-lived Google identity token for that
+  audience from the metadata server (as the runner's own service account) and sends it
+  as `Authorization: Bearer <token>`. The token is never stored, logged, returned by
+  `/execute`, or included in the email report. If it cannot be minted, the endpoint fails
+  with `workload token unavailable` and the request is not sent.
+- The token is only minted for endpoints that carry the `auth` block **and** whose URL is
+  `https` on a host listed in `WORKLOAD_TOKEN_HOSTS` (comma-separated). Endpoints without
+  `auth` never receive a token. A token request is sent without following redirects.
+- `PF_WORKLOAD_AUDIENCE` is the audience the gateway proxy expects (a GitHub `GCP`
+  environment variable, not a secret). `WORKLOAD_TOKEN_HOSTS` is the gateway host.
+- These are permanent configuration errors (nothing is sent, nothing is retried): an
+  unknown `auth.type`, a missing or non-string `audience`, a host that is not allowed, a
+  configured `Authorization`, `Proxy-Authorization` or `X-API-Key` header together with
+  `auth`, any configured `X-Request-ID` header, a `max_attempts` that is not a positive
+  integer, and malformed fields (non-object `headers`, non-string `url` or `method`).
+  `headers: null` means no headers. For an endpoint with `auth` the URL must also have no
+  userinfo, no whitespace, control character or backslash, and port 443 or none; the host
+  checked is the one `requests` really contacts.
+- Trust boundary: `POST /execute` accepts caller-supplied `endpoints`, so a token is only
+  ever minted for a host in `WORKLOAD_TOKEN_HOSTS`; keep that list to the gateway host.
+- The runner adds one `X-Request-ID` (a lowercase UUIDv4) per endpoint execution. It is
+  the same on every internal retry, appears in the logs and in each result as
+  `request_id`.
+
 ### Template Variable Substitution
 
 Sensitive credentials are referenced in endpoint configuration using `${VAR_NAME}` syntax. See `.env.example` for usage patterns.
@@ -87,6 +126,13 @@ Cloud Scheduler from duplicating side effects on endpoints that already succeede
 | `RETRY_BACKOFF_MAX_SECONDS` | `30` | Maximum backoff cap in seconds |
 
 Backoff formula: `min(base × 2^(attempt−1), max)`. With defaults: 2 s → 4 s → done.
+
+- A `401` or `403` response is a permanent error for every endpoint: it is not retried,
+  because retrying a rejected credential cannot succeed.
+- An endpoint may set its own `"max_attempts"` to lower the total attempts for that
+  endpoint (it never raises the global limit).
+- Internal retries stop once the elapsed time plus the next backoff would reach 300 s,
+  the Cloud Scheduler attempt deadline.
 
 See `.github/CLOUD_SCHEDULER.md` for guidance on aligning `--max-retry-attempts` in Cloud
 Scheduler with these internal retry settings.

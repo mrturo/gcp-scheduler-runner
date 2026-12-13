@@ -29,7 +29,7 @@ class HTTPMethod(Enum):
 
 
 @dataclass
-class EndpointConfig:
+class EndpointConfig:  # pylint: disable=too-many-instance-attributes
     """Configuration for a single endpoint execution.
     Supports both simple URL strings and full cURL-like configuration.
     """
@@ -41,6 +41,11 @@ class EndpointConfig:
     json_data: Optional[Dict] = None
     params: Dict[str, str] = field(default_factory=dict)
     timeout: int = 30
+    # Optional typed authentication block, validated when the request is built. It holds
+    # configuration only (type and audience); a minted token is never stored here.
+    auth: Optional[Any] = None
+    # Optional per-endpoint cap on total attempts (it can only lower the global default).
+    max_attempts: Optional[Any] = None
 
     @classmethod
     def from_config(cls, config):
@@ -54,14 +59,20 @@ class EndpointConfig:
         if isinstance(config, str):
             return cls(url=config, method="POST")
         if isinstance(config, dict):
+            method = config.get("method", "POST")
+            if not isinstance(method, str):
+                raise ValueError("Invalid endpoint configuration: method must be a string")
             return cls(
                 url=config.get("url"),
-                method=config.get("method", "POST").upper(),
-                headers=config.get("headers", {}),
+                method=method.upper(),
+                # headers: null means no headers, as before.
+                headers={} if config.get("headers") is None else config["headers"],
                 body=config.get("body"),
                 json_data=config.get("json"),
                 params=config.get("params", {}),
                 timeout=config.get("timeout", 30),
+                auth=config.get("auth"),
+                max_attempts=config.get("max_attempts"),
             )
         raise ValueError(f"Invalid endpoint configuration type: {type(config)}")
 
@@ -78,6 +89,12 @@ class ExecutionResult:  # pylint: disable=too-many-instance-attributes
     error: Optional[str] = None
     status: ExecutionStatus = ExecutionStatus.SUCCESS
     attempts: int = field(default=1)
+    # X-Request-ID sent on every attempt of this endpoint execution (a lowercase UUIDv4).
+    request_id: Optional[str] = None
+    # False for permanent configuration errors: retrying them cannot succeed.
+    retryable: bool = field(default=True, repr=False)
+    # Position of the endpoint in the list it was executed from (not serialized).
+    index: Optional[int] = field(default=None, repr=False)
 
     def to_dict(self) -> Dict:
         """Convert to dictionary representation."""
@@ -89,12 +106,21 @@ class ExecutionResult:  # pylint: disable=too-many-instance-attributes
             "timestamp": self.timestamp,
             "attempts": self.attempts,
         }
+        if self.request_id:
+            result["request_id"] = self.request_id
         if self.error:
             result["error"] = self.error
         return result
 
     @classmethod
-    def from_error(cls, endpoint: str, error_message: str):
+    def from_error(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        cls,
+        endpoint: str,
+        error_message: str,
+        request_id: Optional[str] = None,
+        retryable: bool = True,
+        index: Optional[int] = None,
+    ):
         """Create error result."""
         return cls(
             endpoint=endpoint,
@@ -103,16 +129,27 @@ class ExecutionResult:  # pylint: disable=too-many-instance-attributes
             response=None,
             error=error_message,
             status=ExecutionStatus.ERROR,
+            request_id=request_id,
+            retryable=retryable,
+            index=index,
         )
 
     @classmethod
-    def from_response(cls, endpoint: str, method: str, response):
+    def from_response(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        cls,
+        endpoint: str,
+        method: str,
+        response,
+        request_id: Optional[str] = None,
+        index: Optional[int] = None,
+    ):
         """
         Create result from HTTP response.
         Args:
             endpoint: Endpoint URL
             method: HTTP method used
             response: requests.Response object
+            request_id: X-Request-ID sent with the request
         Returns:
             ExecutionResult with appropriate status classification
         """
@@ -129,6 +166,8 @@ class ExecutionResult:  # pylint: disable=too-many-instance-attributes
             response=response_data,
             status=status,
             error=error,
+            request_id=request_id,
+            index=index,
         )
 
     @staticmethod
