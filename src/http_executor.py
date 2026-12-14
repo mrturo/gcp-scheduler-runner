@@ -9,17 +9,21 @@ Google identity token from the metadata server for every attempt and sends it as
 credential. The token is never stored, logged, or included in results or reports.
 """
 
+import json
+import math
 import os
 import re
 import time
+import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed  # pylint: disable=E0611
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 import requests
 import urllib3
 
-from src.models import EndpointConfig, ExecutionResult, ExecutionStatus
+from src.models import EndpointConfig, ExecutionResult, ExecutionStatus, HTTPMethod
 
 # Maximum seconds to spend on retry cycles, matching Cloud Scheduler's attempt deadline.
 _RETRY_ATTEMPT_DEADLINE_SECONDS = 300.0
@@ -34,6 +38,17 @@ _METADATA_TIMEOUT_SECONDS = 5
 _TOKEN_UNAVAILABLE = "workload token unavailable"
 _AUTH_TYPE_GOOGLE_OIDC = "google_oidc"
 _CREDENTIAL_HEADERS = ("authorization", "proxy-authorization", "x-api-key")
+# With auth, only these header names may be configured (exact names, any case): everything
+# else could be used to redirect or impersonate the call that carries the token.
+_AUTH_ALLOWED_HEADERS = ("content-type", "accept")
+_SUPPORTED_METHODS = tuple(method.value for method in HTTPMethod)
+# Errors that name a bad configured value: retrying cannot fix them.
+_PERMANENT_REQUEST_ERRORS = (
+    requests.exceptions.InvalidHeader,
+    requests.exceptions.InvalidURL,
+    requests.exceptions.InvalidSchema,
+    requests.exceptions.MissingSchema,
+)
 _REQUEST_ID_HEADER = "X-Request-ID"
 _TOKEN_SHAPE = re.compile(r"[A-Za-z0-9._~+/=-]+")
 # Whitespace, control characters and backslashes make parsers disagree about the host.
@@ -64,6 +79,60 @@ def _audience_is_configured(audience) -> bool:
     """Return True when audience is exactly the configured PF_WORKLOAD_AUDIENCE."""
     configured = os.environ.get("PF_WORKLOAD_AUDIENCE", "")
     return bool(configured) and audience == configured
+
+
+def _safe_endpoint(url, index: int) -> str:
+    """Return a printable name for url without userinfo, query or fragment.
+
+    Falls back to ``endpoint_<index>`` when the URL cannot be shown safely. The name is
+    what results, output and logs carry for a failed endpoint, so it never holds a value
+    a caller put in the userinfo or the query of the URL.
+    """
+    try:
+        parts = urlsplit(url)
+        host = parts.netloc.rpartition("@")[2]
+        if parts.scheme and host:
+            return f"{parts.scheme}://{host}{parts.path}"
+    except (AttributeError, TypeError, ValueError):
+        pass
+    return f"endpoint_{index}"
+
+
+def _timeout_is_valid(timeout, wants_token: bool) -> bool:
+    """Return True for a finite positive number; ``None`` (no deadline) only without auth."""
+    if timeout is None:
+        return not wants_token
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        return False
+    try:
+        return math.isfinite(timeout) and timeout > 0
+    except OverflowError:
+        return False
+
+
+def _json_is_valid(value) -> bool:
+    """Return True when value is None or an object that serializes to strict JSON."""
+    if value is None:
+        return True
+    if not isinstance(value, dict):
+        return False
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return False
+    return True
+
+
+def _body_is_valid(body) -> bool:
+    """Return True for no body, text, bytes, or an object that serializes to JSON."""
+    if isinstance(body, dict):
+        return _json_is_valid(body)
+    return body is None or isinstance(body, (str, bytes))
+
+
+def _auth_headers_are_valid(names) -> bool:
+    """Return True when every configured header name is allowed together with auth."""
+    return all(isinstance(name, str) and name.lower() in _AUTH_ALLOWED_HEADERS for name in names)
 
 
 def _is_valid_attempt_cap(value) -> bool:
@@ -109,6 +178,7 @@ def _validate_endpoint(endpoint_config: EndpointConfig) -> None:
     audience = auth_dict.get("audience")
     headers_ok = isinstance(endpoint_config.headers, dict)
     names = _header_names(endpoint_config.headers) if headers_ok else []
+    raw_names = list(endpoint_config.headers) if headers_ok else []
     checks = [
         (
             not isinstance(endpoint_config.url, str) or not endpoint_config.url,
@@ -136,6 +206,21 @@ def _validate_endpoint(endpoint_config: EndpointConfig) -> None:
         (
             wants_token and any(name in names for name in _CREDENTIAL_HEADERS),
             "credential headers cannot be combined with auth",
+        ),
+        (
+            wants_token and not _auth_headers_are_valid(raw_names),
+            "only Content-Type and Accept headers can be combined with auth",
+        ),
+        (endpoint_config.method not in _SUPPORTED_METHODS, "unsupported method"),
+        (
+            not (endpoint_config.params is None or isinstance(endpoint_config.params, dict)),
+            "params must be an object",
+        ),
+        (not _body_is_valid(endpoint_config.body), "body must be text, bytes or an object"),
+        (not _json_is_valid(endpoint_config.json_data), "json must be a serializable object"),
+        (
+            not _timeout_is_valid(endpoint_config.timeout, wants_token),
+            "timeout must be a positive number",
         ),
     ]
     problems = [message for failed, message in checks if failed]
@@ -175,13 +260,18 @@ class HTTPExecutor:
     Follows Strategy Pattern for execution strategies.
     """
 
-    def __init__(self, max_workers: int = 10):
+    def __init__(self, max_workers: int = 10, allow_auth: bool = True):
         """
         Initialize HTTP executor.
         Args:
             max_workers: Maximum number of parallel workers for ThreadPoolExecutor
+            allow_auth: False when the endpoints come from a caller: an ``auth`` block
+                is then refused, so a caller cannot make the runner mint a token. The
+                default (True) is for configured endpoints only: any code that executes
+                endpoints supplied by a caller must pass False.
         """
         self.max_workers = max_workers
+        self.allow_auth = allow_auth
 
     def execute_request(
         self, endpoint_config: EndpointConfig, default_payload=None
@@ -196,6 +286,9 @@ class HTTPExecutor:
         Raises:
             WorkloadTokenError: a workload token was required and could not be minted
         """
+        # A request payload is never sent to an endpoint that carries a workload token.
+        if endpoint_config.auth is not None:
+            default_payload = None
         # Determine payload source: prefer json_data, then body, then default_payload
         if endpoint_config.json_data is not None:
             payload = endpoint_config.json_data
@@ -232,7 +325,7 @@ class HTTPExecutor:
             **extra,
         )
 
-    def execute_single_endpoint(
+    def execute_single_endpoint(  # pylint: disable=too-many-locals
         self,
         endpoint_idx: int,
         endpoint_config_raw,
@@ -250,6 +343,7 @@ class HTTPExecutor:
             Tuple of (ExecutionStatus, ExecutionResult)
         """
         endpoint_name = None
+        location = ""
         request_id = request_id or str(uuid.uuid4())
         try:
             # Parse endpoint configuration
@@ -257,15 +351,19 @@ class HTTPExecutor:
                 endpoint_config = EndpointConfig.from_config(endpoint_config_raw)
             except ValueError as exc:
                 raise WorkloadConfigError(str(exc)) from exc
-            endpoint_name = endpoint_config.url if isinstance(endpoint_config.url, str) else None
+            endpoint_name = _safe_endpoint(endpoint_config.url, endpoint_idx)
             print(f"Executing: {endpoint_name} (request_id={request_id})")
+            if not self.allow_auth and endpoint_config.auth is not None:
+                raise WorkloadConfigError(
+                    "Invalid endpoint configuration: auth is not accepted from the request"
+                )
             # Validate the configuration as written, before the runner adds its own headers.
             _validate_endpoint(endpoint_config)
             endpoint_config.headers = {**endpoint_config.headers, _REQUEST_ID_HEADER: request_id}
             response = self.execute_request(endpoint_config, default_payload)
             # Create result from response
             result = ExecutionResult.from_response(
-                str(endpoint_config.url),
+                endpoint_name,
                 endpoint_config.method,
                 response,
                 request_id=request_id,
@@ -273,17 +371,24 @@ class HTTPExecutor:
             )
             print(f"Completed: {endpoint_name} - Status: {response.status_code}")
             return (result.status, result)
-        except (requests.exceptions.RequestException, ValueError) as exc:
-            name = endpoint_name or f"endpoint_{endpoint_idx}"
-            print(f"Error on {name}: {str(exc)} (request_id={request_id})")
-            error_result = ExecutionResult.from_error(
-                name,
-                str(exc),
-                request_id=request_id,
-                retryable=not isinstance(exc, WorkloadConfigError),
-                index=endpoint_idx,
-            )
-            return (ExecutionStatus.ERROR, error_result)
+        except (WorkloadConfigError, WorkloadTokenError) as exc:
+            # These messages name the problem only and never hold a configured value.
+            message, retryable = str(exc), isinstance(exc, WorkloadTokenError)
+        except requests.exceptions.RequestException as exc:
+            # The text of a requests error may quote a header value or the URL: keep the class.
+            message = f"Request failed ({type(exc).__name__})"
+            retryable = not isinstance(exc, _PERMANENT_REQUEST_ERRORS)
+        except Exception as exc:  # pylint: disable=broad-except
+            message, retryable = f"Unexpected error ({type(exc).__name__})", False
+            frame = traceback.extract_tb(exc.__traceback__)[-1]
+            # Where it happened helps to find a real bug; the exception text is never printed.
+            location = f" at {os.path.basename(frame.filename)}:{frame.lineno}"
+        name = endpoint_name or f"endpoint_{endpoint_idx}"
+        print(f"Error on {name}: {message}{location} (request_id={request_id})")
+        error_result = ExecutionResult.from_error(
+            name, message, request_id=request_id, retryable=retryable, index=endpoint_idx
+        )
+        return (ExecutionStatus.ERROR, error_result)
 
     def execute_parallel(
         self,

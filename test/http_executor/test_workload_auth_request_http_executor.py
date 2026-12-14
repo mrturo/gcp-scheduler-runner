@@ -29,6 +29,7 @@ from test.helpers_workload_auth import (
 import pytest
 import requests
 
+import src.app as app_mod
 from src.config import load_endpoints_from_env
 from src.http_executor import HTTPExecutor
 from src.models import EndpointConfig, ExecutionStatus
@@ -225,7 +226,9 @@ def test_execute_response_and_email_never_contain_the_token(network, client, mon
 
     monkeypatch.setattr("smtplib.SMTP", RecordingSMTP)
     network.script(PF_URL, 401)
-    payload = {"endpoints": [pf_endpoint()], "parallel": False, "send_email": True}
+    # Only configured endpoints may carry an auth block (a caller-supplied one is refused).
+    monkeypatch.setattr(app_mod, "ENDPOINTS_TO_EXECUTE", [pf_endpoint()])
+    payload = {"parallel": False, "send_email": True}
     response = client.post("/execute", json=payload)
     body = response.get_data(as_text=True)
     assert len(network.calls) == 1

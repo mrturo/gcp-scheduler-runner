@@ -210,6 +210,8 @@ def execute_endpoints():
     # POST: original execution logic
     data = request.get_json(silent=True) or {}
     endpoints = data.get("endpoints")
+    # Only the configured endpoints may carry an auth block: a caller cannot ask for a token.
+    caller_supplied = endpoints is not None
     if endpoints is None:
         try:
             endpoints = (
@@ -225,7 +227,7 @@ def execute_endpoints():
     max_workers = data.get("max_workers", min(10, len(endpoints) or 1))
     send_email = data.get("send_email", False)
     # Create HTTP executor and execute endpoints with internal per-endpoint retry
-    executor = HTTPExecutor(max_workers=max_workers)
+    executor = HTTPExecutor(max_workers=max_workers, allow_auth=not caller_supplied)
     results, warnings, errors = executor.execute_with_retry(
         endpoints,
         parallel=parallel,

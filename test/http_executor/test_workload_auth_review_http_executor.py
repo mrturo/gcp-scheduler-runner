@@ -397,14 +397,14 @@ def test_m2_same_url_with_and_without_auth_do_not_swap_credentials(network, monk
     network.script(PF_URL, 500)
     HTTPExecutor().execute_with_retry(
         [
-            pf_endpoint(headers={"X-Tag": "auth"}),
-            plain_endpoint(url=PF_URL, headers={"X-Tag": "x"}),
+            pf_endpoint(headers={"Accept": "auth"}),
+            plain_endpoint(url=PF_URL, headers={"Accept": "x"}),
         ],
         parallel=True,
     )
     by_tag = {}
     for call in network.calls_to(PF_URL):
-        by_tag.setdefault(call.header("X-Tag"), []).append(call)
+        by_tag.setdefault(call.header("Accept"), []).append(call)
     assert all(call.header("Authorization") for call in by_tag["auth"])
     assert not any(call.header("Authorization") for call in by_tag["x"])
 
