@@ -72,3 +72,20 @@ def test_deploy_workflow_pins_runtime_service_account_and_todoist_single_attempt
     )
     todoist = text.split('"url": "https://gcp-todoist-runner', 1)[1].split("}, {", 1)[0]
     assert '"max_attempts": 1' in todoist
+
+
+def test_deploy_workflow_calls_the_billing_report_with_a_workload_token():
+    """The billing report endpoint is workload-authenticated, one attempt, 120 s."""
+    with open(".github/workflows/deploy.yml", encoding="utf-8") as handle:
+        text = handle.read()
+    raw = text.split("ENDPOINTS: '", 1)[1].split("'\n", 1)[0]
+    endpoints = json.loads(raw)
+    reference = next(e for e in endpoints if e["url"].endswith("/reference/sync"))
+    (billing,) = [e for e in endpoints if e["url"].endswith("/billing/reports/daily")]
+    assert billing["url"].split("/")[2] == reference["url"].split("/")[2]
+    assert billing["method"] == "POST"
+    assert billing["auth"] == reference["auth"]
+    assert billing["auth"]["audience"] == "${PF_WORKLOAD_AUDIENCE}"
+    assert billing["max_attempts"] == 1
+    assert billing["timeout"] == 120
+    assert "headers" not in billing
